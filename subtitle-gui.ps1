@@ -8,6 +8,7 @@ Add-Type -Namespace Native -Name Win -MemberDefinition @'
 [void][Native.Win]::SetProcessDPIAware()
 [Windows.Forms.Application]::EnableVisualStyles()
 . (Join-Path $PSScriptRoot 'subtitle-common.ps1')
+. (Join-Path $PSScriptRoot 'theme.ps1')
 $engine = Join-Path $PSScriptRoot 'make-subtitle.ps1'
 $stages = @{
     audio  = 'ขั้นที่ 1: ดึงเสียงออกจากวิดีโอ'
@@ -44,10 +45,14 @@ function Add-Control($type, $text, $x, $y, $w, $h, $anchor = 'Top,Left') {
 $addButton = Add-Control Button 'เพิ่มไฟล์...' 16 14 120 34
 $removeButton = Add-Control Button 'เอาออก' 144 14 100 34
 [void](Add-Control Label 'หรือลากไฟล์/โฟลเดอร์มาวางที่นี่ได้เลย' 258 21 400 24)
+$countLabel = Add-Control Label '' 664 21 180 24 'Top,Right'
+$countLabel.TextAlign = 'TopRight'
 
 $list = Add-Control ListView '' 16 58 828 150 'Top,Bottom,Left,Right'
 $list.View = 'Details'; $list.FullRowSelect = $true; $list.HideSelection = $false; $list.ShowItemToolTips = $true
-foreach ($col in @('ไฟล์', 340), @('ความยาว', 80), @('เสียงที่จะถอด', 130), @('สถานะ', 255)) { [void]$list.Columns.Add($col[0], $col[1]) }
+foreach ($col in @('ไฟล์', 298), @('ความยาว', 80), @('เสียงที่จะถอด', 130), @('สถานะ', 255), @('ที่', 40)) { [void]$list.Columns.Add($col[0], $col[1]) }
+# เลขแถวเก็บเป็นช่องสุดท้ายแต่แสดงหน้าสุด ชื่อไฟล์จึงยังเป็นข้อความหลักของแถว
+$list.Columns[4].DisplayIndex = 0; $list.Columns[4].TextAlign = 'Right'
 
 [void](Add-Control Label 'เสียงที่จะถอด' 16 223 110 24 'Bottom,Left')
 $trackBox = Add-Control ComboBox '' 130 220 330 28 'Bottom,Left'
@@ -67,11 +72,11 @@ $outButton = Add-Control Button 'เปลี่ยน...' 708 290 136 32 'Botto
 
 $embedBox = Add-Control CheckBox 'ใส่ซับเข้าไฟล์วิดีโอด้วย (ได้วิดีโอใหม่ .sub.mkv อีกไฟล์ ขนาดพอๆ กับต้นฉบับ คุณภาพเท่าเดิม)' 130 326 714 28 'Bottom,Left,Right'
 $note = Add-Control Label "ซับจะเป็นภาษาเดียวกับที่พูดในวิดีโอ ไม่ใช่คำแปล ไฟล์วิดีโอไม่ถูกแก้ไข ได้ไฟล์ .srt แยกออกมา`nช่วงที่มีเพลง เสียงเบา หรือพูดซ้อนกันอาจผิดหรือขาดบ้าง ลองเปิดดูคู่กับหนังก่อนใช้จริง" 16 366 828 52 'Bottom,Left,Right'
-$note.BackColor = [Drawing.Color]::FromArgb(255, 250, 230); $note.Padding = New-Object Windows.Forms.Padding 8, 5, 8, 4
+$note.Padding = New-Object Windows.Forms.Padding 8, 5, 8, 4
 
 [void](Add-Control Label 'ข้อความที่ถอดได้' 16 428 200 22 'Bottom,Left')
 $preview = Add-Control TextBox '' 16 452 828 110 'Bottom,Left,Right'
-$preview.Multiline = $true; $preview.ReadOnly = $true; $preview.ScrollBars = 'Vertical'; $preview.BackColor = 'White'
+$preview.Multiline = $true; $preview.ReadOnly = $true; $preview.ScrollBars = 'Vertical'
 $bar = Add-Control ProgressBar '' 16 572 828 16 'Bottom,Left,Right'
 $bar.Maximum = 1000
 $status = Add-Control Label 'พร้อมใช้งาน' 16 594 828 22 'Bottom,Left,Right'
@@ -120,6 +125,10 @@ function Update-View {
 function Get-ChosenLanguage { if ($languageBox.SelectedIndex -gt 0) { $languages[$languageBox.SelectedIndex - 1].Code } else { 'auto' } }
 function Test-HasSubtitle($row) { $null -ne (Find-SpokenSubtitle $row.Tag.Media $row.Tag.Track (Get-ChosenLanguage)) }
 function Get-IdleText($row) { if (Test-HasSubtitle $row) { 'รอ (มีซับภาษาที่พูดอยู่แล้ว)' } else { 'รอ' } }
+function Update-Numbers {
+    foreach ($row in $list.Items) { $row.SubItems[4].Text = "$($row.Index + 1)" }
+    $countLabel.Text = "รวม $($list.Items.Count) ไฟล์"
+}
 function Add-Files($paths) {
     $form.Cursor = 'WaitCursor'
     $files = foreach ($p in $paths) {
@@ -135,7 +144,7 @@ function Add-Files($paths) {
         $track = $media.Tracks | Sort-Object { -not $_.Default }, Number | Select-Object -First 1
         $state = if (-not $media) { 'อ่านไฟล์ไม่ได้' } elseif (-not $ready) { 'ไม่มีเสียง' } else { '' }
         $time = if ($media) { [TimeSpan]::FromSeconds([int]$media.Seconds).ToString() } else { '-' }
-        $row = New-Object Windows.Forms.ListViewItem (, [string[]]($file.Name, $time, $(if ($ready) { Get-LanguageName $track.Language } else { '-' }), $state))
+        $row = New-Object Windows.Forms.ListViewItem (, [string[]]($file.Name, $time, $(if ($ready) { Get-LanguageName $track.Language } else { '-' }), $state, ''))
         $row.ToolTipText = $file.FullName
         $row.Tag = @{ Path = $file.FullName; Media = $media; Ready = $ready; Track = $track.Number; Done = $false }
         if ($ready) { $row.SubItems[3].Text = Get-IdleText $row }
@@ -143,6 +152,7 @@ function Add-Files($paths) {
     }
     $form.Cursor = 'Default'
     $status.Text = 'พร้อมใช้งาน'
+    Update-Numbers
     Update-View
 }
 
@@ -274,7 +284,7 @@ $addButton.Add_Click({
     $d.Filter = 'วิดีโอ|' + (($videoTypes | ForEach-Object { "*$_" }) -join ';') + '|ทุกไฟล์|*.*'
     if ($d.ShowDialog($form) -eq 'OK') { Add-Files $d.FileNames }
 })
-$removeButton.Add_Click({ foreach ($row in @($list.SelectedItems)) { $list.Items.Remove($row) }; Update-View })
+$removeButton.Add_Click({ foreach ($row in @($list.SelectedItems)) { $list.Items.Remove($row) }; Update-Numbers; Update-View })
 $list.Add_SelectedIndexChanged({ Update-View })
 $trackBox.Add_SelectedIndexChanged({
     if ($ui.Loading) { return }
@@ -296,7 +306,15 @@ $form.Add_FormClosing({
         if (Confirm-User 'กำลังสร้างซับอยู่ ปิดเลยไหม? ไฟล์ที่ทำค้างจะไม่ถูกเก็บ') { $timer.Stop(); Stop-Job; Complete-Row } else { $_.Cancel = $true }
     }
 })
+function Update-Theme {
+    $colors = Set-FormTheme $form
+    $note.BackColor = $colors.Note
+}
 $form.ResumeLayout($false)
+Update-Theme
+$themeWatcher = New-Object ThemeWatcher $form.Handle
+$themeWatcher.Add_Changed({ Update-Theme })
+Update-Numbers
 Update-View
 if ($missingTools) { Show-Error "ไม่พบ: $($missingTools -join ', ') ใน $HOME\Tools"; return }
 if (-not $NoShow) { [void]$form.ShowDialog() }
