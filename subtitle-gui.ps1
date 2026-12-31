@@ -14,11 +14,12 @@ $stages = @{
     audio  = 'ขั้นที่ 1: ดึงเสียงออกจากวิดีโอ'
     speech = 'ขั้นที่ 2: หาช่วงที่มีคนพูด'
     text   = 'ขั้นที่ 3: ถอดเสียงเป็นข้อความ'
+    rest   = 'ขั้นที่ 4: ฟังทั้งเรื่องอีกรอบ เก็บบรรทัดที่ตกหล่น'
     existing = 'ดึงซับที่มากับไฟล์'
-    embed  = 'ขั้นที่ 4: ใส่ซับเข้าไฟล์วิดีโอ'
+    embed  = 'ขั้นที่ 5: ใส่ซับเข้าไฟล์วิดีโอ'
 }
 $ui = @{ File = $null; Loading = $false }  # ข้อมูลไฟล์ที่ช่องเลือกเสียงกำลังแสดง
-$job = @{ Queue = New-Object System.Collections.Queue; Row = $null; Process = $null; Dir = $null; Clock = $null; Last = $null; Stop = $false; UseExisting = $false; From = 0 }
+$job = @{ Queue = New-Object System.Collections.Queue; Row = $null; Process = $null; Dir = $null; Clock = $null; Last = $null; Stop = $false; UseExisting = $false; From = 0; Stage = $null }
 
 function Show-Error($text) { [void][Windows.Forms.MessageBox]::Show($form, $text, 'Subtitle Maker', 'OK', 'Warning') }
 function Confirm-User($text) { [Windows.Forms.MessageBox]::Show($form, $text, 'Subtitle Maker', 'YesNo', 'Question') -eq 'Yes' }
@@ -201,7 +202,7 @@ function Start-Next {
     if ($job.UseExisting) { $line += ' -UseExisting' }
     if ($outBox.Tag) { $line += " -OutDir `"$($outBox.Tag.TrimEnd('\'))\.`"" }
     if ($embedBox.Checked) { $line += ' -Embed' }
-    $job.Clock = $null
+    $job.Clock = $null; $job.Stage = $null
     $job.Process = Start-Process powershell -ArgumentList $line -WindowStyle Hidden -PassThru -RedirectStandardOutput "$($job.Dir)\log.txt" -RedirectStandardError "$($job.Dir)\error.txt"
     [void]$job.Process.Handle  # ไม่งั้นอ่าน ExitCode ไม่ได้
     $row.SubItems[3].Text = 'กำลังทำ'; $bar.Value = 0; $preview.Clear()
@@ -216,13 +217,15 @@ function Update-Progress {
     $now = Read-Status 'stage.json'
     if (-not $now) { return }
     $status.Text = "$($stages[$now.stage])  $($job.Row.Text)"
+    # แต่ละขั้นมีแถบและเวลาที่เหลือของตัวเอง
+    if ($now.stage -ne $job.Stage) { $job.Stage = $now.stage; $job.Clock = $null; $bar.Value = 0 }
     if ($now.stage -eq 'embed') {
         $made = Get-Item -LiteralPath $now.partial -ErrorAction SilentlyContinue
         if ($made) { $made.Refresh(); $bar.Value = [int](1000 * [math]::Min(1.0, $made.Length / $now.bytes)) }
         return
     }
-    if ($now.stage -ne 'text') { return }
-    $lines = @(Get-Content -LiteralPath "$($job.Dir)\whisper.out" -Tail 40 -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\[' })
+    if (-not $now.lines) { return }
+    $lines = @(Get-Content -LiteralPath "$($job.Dir)\$($now.lines)" -Tail 40 -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\[' })
     if (-not $lines) { return }
     # เริ่มจับเวลาหลังได้บรรทัดแรก เวลาโหลดโมเดลจะได้ไม่ทำให้เวลาที่เหลือเพี้ยน
     [void]($lines[-1] -match '--> (\d+):(\d+):([\d.]+)\]')
@@ -231,7 +234,7 @@ function Update-Progress {
     $part = [math]::Min(1.0, $done / $now.seconds)
     $bar.Value = [int]($part * 1000)
     $left = if ($done - $job.From -gt 60) { 'เหลืออีกราว ' + [TimeSpan]::FromSeconds([int]($job.Clock.Elapsed.TotalSeconds * ($now.seconds - $done) / ($done - $job.From))).ToString() } else { 'กำลังคำนวณเวลา' }
-    $status.Text = '{0}  {1:p0}  {2}  {3}' -f $stages.text, $part, $left, $job.Row.Text
+    $status.Text = '{0}  {1:p0}  {2}  {3}' -f $stages[$now.stage], $part, $left, $job.Row.Text
     $text = ($lines | ForEach-Object { ($_ -replace '^\[[^\]]+\]\s*', '') }) -join "`r`n"
     if ($text -ne $preview.Text) { $preview.Text = $text; $preview.SelectionStart = $text.Length; $preview.ScrollToCaret() }
 }

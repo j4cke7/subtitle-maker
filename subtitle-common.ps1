@@ -61,7 +61,7 @@ function Read-Media($file) {
     $number = 0
     $tracks = @($media.streams | Where-Object { $_.codec_type -eq 'audio' } | ForEach-Object {
             $number++
-            [pscustomobject]@{ Number = $number; Language = $_.tags.language; Title = $_.tags.title; Channels = $_.channels; Default = $_.disposition.default -eq 1 }
+            [pscustomobject]@{ Number = $number; Language = $_.tags.language; Title = $_.tags.title; Channels = $_.channels; Layout = $_.channel_layout; Default = $_.disposition.default -eq 1 }
         })
     [pscustomobject]@{
         Seconds        = [double]$media.format.duration

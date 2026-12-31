@@ -17,6 +17,21 @@ $splitGap = 1.5          # เงียบในหนังนานกว่�
 $longest = 84            # ตัวอักษรต่อซับ เกินนี้อ่านไม่ทันและล้นสองบรรทัด
 $fewestPerMinute = 1     # ซับในไฟล์ที่มีน้อยกว่านี้น่าจะเป็นแค่ป้ายหรือไม่ครบ
 $shortest = 1.0          # ซับสั้นกว่านี้อ่านไม่ทัน
+$silentDb = -50          # เสียงที่ดังสุดยังไม่ถึงระดับนี้คือช่องว่างเปล่า
+
+# ประโยคที่ whisper แต่งทับความเงียบหรือดนตรี แม้โผล่ครั้งเดียว เทียบหลังตัดเว้นวรรคและเครื่องหมายแล้ว
+# ใช้กับรอบฟังทั้งเรื่องเท่านั้น ถ้าคนพูดจริง รอบหลักจะได้ยินเอง
+$invented = @(
+    'ご(視聴|清聴)ありがとうございま'
+    'チャンネル登録を?お願い'
+    '^次回予告$'
+    '^音楽$'
+    '^(thankyou|thanks)forwatching$'
+    '^pleasesubscribe(tomychannel)?$'
+    'amaraorg'
+    '^(โปรด)?ติดตามตอนต่อไป(นะ)?(ครับ|คะ|ค่ะ)?$'
+    '^ขอบคุณ(ที่|สำหรับการ)(รับชม|ติดตาม)(นะ)?(ครับ|คะ|ค่ะ)?$'
+) -join '|'
 
 function Write-Status($name, $data) {
     [IO.File]::WriteAllText((Join-Path $work $name), ($data | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
@@ -135,6 +150,33 @@ function Restore-Times($cues, $regions) {
     Repair-Cues $result
 }
 
+# ตัดบรรทัดที่ whisper แต่งเองออกจากรอบฟังทั้งเรื่อง
+function Remove-Invented($cues) {
+    $said = @($cues | ForEach-Object { ($_.Text -replace '[^\p{L}\p{M}\p{Nd}]', '').ToLowerInvariant() })
+    $times = @{}; foreach ($s in $said) { $times[$s]++ }
+    for ($i = 0; $i -lt $said.Count; $i = $next) {
+        for ($next = $i + 1; $next -lt $said.Count -and $said[$next] -eq $said[$i]; $next++) {}
+        $s = $said[$i]
+        if ($next - $i -ge 3 -or ($times[$s] -ge 5 -and $s.Length -ge 6)) { continue }
+        # ไม่มีตัวอักษร หรือเป็นเสียงเดียวซ้ำตลอดบรรทัด เช่น ああああ
+        if ($s -notmatch '\p{L}' -or ($s -replace '[ー〜っッ]', '') -match '^(.)\1{3,}$' -or $s -match $invented) { continue }
+        $cues[$i..($next - 1)]
+    }
+}
+
+# บรรทัดจากรอบฟังทั้งเรื่องที่ไม่ทับกับบรรทัดของรอบหลัก
+function Select-Missed($heard, $whole, $length) {
+    $missed = @(foreach ($c in Remove-Invented @($whole)) {
+            # เวลาจบเชื่อได้ แต่เวลาเริ่มอาจยืดย้อนข้ามช่วงเงียบยาว
+            $c.Start = [math]::Max($c.Start, $c.End - 0.25 * $c.Text.Length - 0.5)
+            $taken = $false
+            foreach ($h in $heard) { if ($c.Start -lt $h.End -and $c.End -gt $h.Start) { $taken = $true; break } }
+            if (-not $taken) { $c }
+        })
+    # ถือทั้งไฟล์เป็นช่วงพูดช่วงเดียว จะได้แบ่งบรรทัดยาวแบบเดียวกับรอบหลัก
+    if ($missed) { Restore-Times $missed @([pscustomobject]@{ Start = 0.0; End = $length; At = 0.0 }) }
+}
+
 # เรียงเวลา ไม่ให้ซับซ้อนกัน และไม่เกินสองบรรทัดต่อซับ
 function Repair-Cues($cues) {
     # สองบรรทัดที่เริ่มพร้อมกันต้องรวมกัน ไม่งั้นบรรทัดหนึ่งจะไม่มีเวลาแสดง
@@ -200,33 +242,60 @@ function Get-ExistingText($file, $media, $index) {
     @{ Language = (Get-Language $media.Subtitles[$index].Language).Code; Cues = $cues }
 }
 
-# ถอดเสียงเป็นข้อความ
-function Get-SpokenText($file, $track, $language) {
-    Write-Status 'stage.json' @{ stage = 'audio' }
+# ชื่อช่องกลางของเสียงรอบทิศ บทพูดในหนังอยู่ช่องนั้น ดนตรีและเสียงประกอบอยู่ช่องรอบๆ เป็นส่วนใหญ่
+function Get-CentreChannel($audio) {
+    if (-not $audio.Layout) { if ($audio.Channels -in 6, 8) { 'c2' } }
+    elseif ($audio.Layout -match '^[5-7]\.[01](\((side|wide|wide-side)\))?$|^6\.1\(back\)$') { 'FC' }
+}
+
+# เสียงช่องเดียว 16 kHz สำหรับถอดเสียง
+function Export-Audio($file, $audio, $out) {
+    $from = @('-nostdin', '-y', '-i', $file.FullName, '-map', "0:a:$($audio.Number - 1)")
     # first_pts=0 เติมช่วงเงียบเมื่อเสียงเริ่มช้ากว่าภาพ ไม่งั้นซับจะเลื่อนทั้งเรื่อง
-    Invoke-Tool $tools.ffmpeg @('-v', 'error', '-nostdin', '-y', '-i', $file.FullName, '-map', "0:a:$($track - 1)", '-af', 'aresample=16000:async=1:first_pts=0',
-        '-ac', 1, '-c:a', 'pcm_s16le', '-bitexact', '-map_metadata', '-1', "$work\audio.wav") 'ffmpeg'
+    $resample = 'aresample=16000:async=1:first_pts=0'
+    $to = @('-ac', 1, '-c:a', 'pcm_s16le', '-bitexact', '-map_metadata', '-1', $out)
+    $centre = Get-CentreChannel $audio
+    if ($centre) {
+        Invoke-Tool $tools.ffmpeg (@('-v', 'info', '-hide_banner', '-nostats') + $from + @('-af', "pan=mono|c0=$centre,$resample,volumedetect") + $to) 'ffmpeg'
+        # ช่องกลางว่างเปล่า เช่น เสียงจริงอยู่แค่ซ้ายขวา ให้ฟังเสียงรวมแทน
+        if ([IO.File]::ReadAllText("$work\ffmpeg.err") -notmatch 'max_volume: (-?[\d.]+) dB' -or [double]$Matches[1] -ge $silentDb) { return }
+    }
+    Invoke-Tool $tools.ffmpeg (@('-v', 'error') + $from + @('-af', $resample) + $to) 'ffmpeg'
+}
+
+function Invoke-Whisper($wav, $language, $stage, $seconds) {
+    Write-Status 'stage.json' @{ stage = $stage; seconds = $seconds; lines = "$stage.out" }
+    # ใช้ beam search ค่าเริ่มต้น: -bs 1 เร็วกว่าราว 20 วินาทีต่อเสียง 10 นาที แต่ทดสอบแล้วบทพูดไทยหายเป็นช่วง
+    # -mc 0: ไม่ส่งข้อความก่อนหน้าไปช่วยเดา ไม่งั้นพอพลาดครั้งหนึ่งจะพูดซ้ำยาว
+    Invoke-Tool $tools.whisper @('-m', $tools.model, '-f', $wav, '-l', $language, '-mc', 0, '-t', 1, '-osrt', '-of', "$work\$stage") $stage
+    if ($language -eq 'auto') {
+        if ([IO.File]::ReadAllText("$work\$stage.err") -notmatch 'auto-detected language: (\w+)') { throw 'ตรวจไม่ได้ว่าพูดภาษาอะไร ลองเลือกภาษาเอง' }
+        $language = $Matches[1]
+    }
+    @{ Language = $language; Cues = @(Read-Cues "$work\$stage.srt") }
+}
+
+# ถอดเสียงเป็นข้อความ สองรอบ: ช่วงที่มีคนพูดก่อน แล้วฟังทั้งเรื่องเก็บบรรทัดที่รอบแรกไม่ได้ยิน
+function Get-SpokenText($file, $audio, $language) {
+    Write-Status 'stage.json' @{ stage = 'audio' }
+    Export-Audio $file $audio "$work\audio.wav"
+    $length = [double]((Get-Item "$work\audio.wav").Length - 44) / $bytesPerSecond
 
     Write-Status 'stage.json' @{ stage = 'speech' }
     $regions = Get-SpeechRegions "$work\audio.wav"
-    if (-not $regions.Count) { throw 'ไม่พบเสียงพูดในวิดีโอนี้' }
-    Write-SpeechOnly "$work\audio.wav" $regions "$work\speech.wav"
-    Remove-Item -LiteralPath "$work\audio.wav"
-
-    $last = $regions[$regions.Count - 1]
-    Write-Status 'stage.json' @{ stage = 'text'; seconds = $last.At + $last.End - $last.Start }
-    # ใช้ beam search ค่าเริ่มต้น: -bs 1 เร็วกว่าราว 20 วินาทีต่อเสียง 10 นาที แต่ทดสอบแล้วบทพูดไทยหายเป็นช่วง
-    # -mc 0: ไม่ส่งข้อความก่อนหน้าไปช่วยเดา ไม่งั้นพอพลาดครั้งหนึ่งจะพูดซ้ำยาว
-    Invoke-Tool $tools.whisper @('-m', $tools.model, '-f', "$work\speech.wav", '-l', $language, '-mc', 0, '-t', 1, '-osrt', '-of', "$work\speech") 'whisper'
-
-    $spoken = $language
-    if ($spoken -eq 'auto') {
-        if ([IO.File]::ReadAllText("$work\whisper.err") -notmatch 'auto-detected language: (\w+)') { throw 'ตรวจไม่ได้ว่าพูดภาษาอะไร ลองเลือกภาษาเอง' }
-        $spoken = $Matches[1]
+    $cues = @()
+    if ($regions.Count) {
+        Write-SpeechOnly "$work\audio.wav" $regions "$work\speech.wav"
+        $last = $regions[$regions.Count - 1]
+        $heard = Invoke-Whisper "$work\speech.wav" $language 'text' ($last.At + $last.End - $last.Start)
+        $language = $heard.Language
+        if ($heard.Cues) { $cues = @(Restore-Times $heard.Cues $regions) }
     }
-    $cues = @(Restore-Times @(Read-Cues "$work\speech.srt") $regions)
-    if (-not $cues) { throw 'ถอดเสียงแล้วไม่ได้ข้อความ' }
-    @{ Language = $spoken; Cues = $cues }
+    $whole = Invoke-Whisper "$work\audio.wav" $language 'rest' $length
+    Remove-Item -LiteralPath "$work\audio.wav"
+    $cues = @($cues) + @(Select-Missed $cues $whole.Cues $length)
+    if (-not $cues) { throw 'ไม่พบเสียงพูดในวิดีโอนี้' }
+    @{ Language = $whole.Language; Cues = @(Repair-Cues $cues) }
 }
 
 function Get-SrtPath($folder, $name, $spoken, $existing) {
@@ -247,7 +316,7 @@ function New-Subtitle($file) {
     $existing = $null -ne $index
     $folder = if ($OutDir) { (Get-Item -LiteralPath $OutDir).FullName.TrimEnd('.').TrimEnd('\') + '\' } else { $file.DirectoryName }
     if ($Embed -and -not $existing) { Assert-FreeSpace $folder $file }  # รู้ก่อนถอดเสียงนานหลายนาที
-    $found = if ($existing) { Get-ExistingText $file $media $index } else { Get-SpokenText $file $Track $Language }
+    $found = if ($existing) { Get-ExistingText $file $media $index } else { Get-SpokenText $file $media.Tracks[$Track - 1] $Language }
     $spoken = $found.Language; $cues = $found.Cues
 
     $out = Get-SrtPath $folder $file.BaseName $spoken $existing
