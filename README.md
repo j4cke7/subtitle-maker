@@ -19,6 +19,12 @@
 
 ถ้าขาดไฟล์ไหน โปรแกรมจะบอกตอนเปิด
 
+## ติดตั้ง
+
+1. ดาวน์โหลด `Subtitle-Maker-<รุ่น>.zip` จาก[หน้า release ล่าสุด](https://github.com/j4cke7/subtitle-maker/releases/latest) แล้วแตกไฟล์ทั้งโฟลเดอร์ไว้ที่ไหนก็ได้
+2. วางไฟล์ในตารางด้านบนให้ครบ
+3. ดับเบิลคลิก `Subtitle-Maker.bat`
+
 ## วิธีใช้
 
 1. ดับเบิลคลิก `Subtitle-Maker.bat`
@@ -79,3 +85,9 @@
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\make-subtitle.ps1 "D:\หนัง.mkv" -Track 2 -Language th
 ```
+
+ไฟล์ `.ps1` ต้องบันทึกเป็น UTF-8 แบบมี BOM ไม่อย่างนั้น PowerShell 5.1 อ่านภาษาไทยผิด
+
+## สัญญาอนุญาต
+
+โปรแกรมนี้ใช้ [MIT License](LICENSE) ส่วน ffmpeg, whisper.cpp และโมเดลเป็นของแยกที่มีสัญญาอนุญาตของตัวเอง และไม่ได้รวมอยู่ใน repo นี้
