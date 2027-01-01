@@ -253,7 +253,7 @@ function Add-Subtitle($file, $media, $sub, $spoken, $folder, $fontFile) {
     try {
         Invoke-Tool $tools.ffmpeg (@('-v', 'error', '-nostdin', '-y', '-fflags', '+genpts', '-i', $file.FullName, '-i', $sub, '-map', '0:V', '-map', '0:a', '-map', '0:s?', '-map', '1:0', '-map', '0:t?',
                 '-c', 'copy') + $convert + $attach + @("-c:s:$new", $codec, "-metadata:s:s:$new", "language=$((Get-Language $spoken).Tags[0])", "-metadata:s:s:$new", 'title=Subtitle Maker',
-                "-disposition:s:$new", $main, '-max_interleave_delta', 0, $partial)) 'embed'
+                "-disposition:s:$new", $main, $partial)) 'embed'
         $done = Read-Media $partial
         if (-not $done -or $done.Pictures -ne $media.Pictures -or $done.Tracks.Count -ne $media.Tracks.Count -or $done.Subtitles.Count -ne $new + 1) { throw 'แทร็กในไฟล์ใหม่ไม่ครบ' }
         if ($done.Attachments -ne $media.Attachments + [int][bool]$fontFile) { throw 'ไฟล์แนบในไฟล์ใหม่ไม่ครบ' }
