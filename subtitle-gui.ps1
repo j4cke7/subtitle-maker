@@ -12,15 +12,15 @@ Add-Type -Namespace Native -Name Win -MemberDefinition @'
 $engine = Join-Path $PSScriptRoot 'make-subtitle.ps1'
 $settings = Join-Path $PSScriptRoot 'settings.json'  # จำฟอนต์ที่เลือกไว้
 $stages = @{
-    audio  = 'ขั้นที่ 1: ดึงเสียงออกจากวิดีโอ'
-    speech = 'ขั้นที่ 2: หาช่วงที่มีคนพูด'
-    text   = 'ขั้นที่ 3: ถอดเสียงเป็นข้อความ'
-    rest   = 'ขั้นที่ 4: ฟังทั้งเรื่องอีกรอบ เก็บบรรทัดที่ตกหล่น'
-    existing = 'ดึงซับที่มากับไฟล์'
-    embed  = 'ขั้นที่ 5: ใส่ซับเข้าไฟล์วิดีโอ'
+    audio    = @{ Row = 'ดึงเสียง'; Line = 'ขั้นที่ 1: ดึงเสียงออกจากวิดีโอ' }
+    speech   = @{ Row = 'หาช่วงที่พูด'; Line = 'ขั้นที่ 2: หาช่วงที่มีคนพูด' }
+    text     = @{ Row = 'ถอดเสียง'; Line = 'ขั้นที่ 3: ถอดเสียงเป็นข้อความ' }
+    rest     = @{ Row = 'ฟังอีกรอบ'; Line = 'ขั้นที่ 4: ฟังทั้งเรื่องอีกรอบ เก็บบรรทัดที่ตกหล่น' }
+    existing = @{ Row = 'ดึงซับที่มี'; Line = 'ดึงซับที่มากับไฟล์' }
+    embed    = @{ Row = 'ใส่ซับเข้าวิดีโอ'; Line = 'ขั้นที่ 5: ใส่ซับเข้าไฟล์วิดีโอ' }
 }
 $ui = @{ File = $null; Loading = $false }  # ข้อมูลไฟล์ที่ช่องเลือกเสียงกำลังแสดง
-$job = @{ Queue = New-Object System.Collections.Queue; Row = $null; Process = $null; Dir = $null; Clock = $null; Last = $null; Stop = $false; UseExisting = $false; From = 0; Stage = $null }
+$job = @{ Queue = New-Object System.Collections.Queue; Rows = @(); Row = $null; Process = $null; Dir = $null; Clock = $null; Total = $null; Spent = $null; Heard = 0; Took = 0; Stop = $false; UseExisting = $false; From = 0; Stage = $null }
 
 function Show-Error($text) { [void][Windows.Forms.MessageBox]::Show($form, $text, 'Subtitle Maker', 'OK', 'Warning') }
 function Confirm-User($text) { [Windows.Forms.MessageBox]::Show($form, $text, 'Subtitle Maker', 'YesNo', 'Question') -eq 'Yes' }
@@ -108,9 +108,11 @@ $tips.AutoPopDelay = 20000
 $tips.SetToolTip($trackBox, 'หนังบางเรื่องมีหลายเสียง เช่น ไทยกับอังกฤษ ซับจะเป็นภาษาของเสียงที่เลือก')
 $tips.SetToolTip($fontBox, 'เลือกแล้วได้ไฟล์ .ass ที่ระบุฟอนต์เพิ่มจาก .srt และถ้าใส่ซับเข้าวิดีโอจะแนบฟอนต์ไปด้วย')
 $tips.SetToolTip($embedBox, 'ไฟล์เดียวมีซับติดไปด้วย ย้ายหรือก๊อปสะดวก ต้นฉบับยังอยู่ ดูไฟล์ใหม่ให้พอใจก่อนแล้วค่อยลบเอง')
-$tips.SetToolTip($openButton, 'เปิดโฟลเดอร์ของไฟล์ล่าสุดที่ทำเสร็จ')
-$tips.SetToolTip($startButton, 'สร้างซับให้ทุกไฟล์ที่ยังไม่เสร็จในรายการ ทีละไฟล์')
-$tips.SetToolTip($removeButton, 'เอาไฟล์ที่เลือกออกจากรายการ (ไม่ได้ลบไฟล์จริง)')
+$tips.SetToolTip($openButton, 'เปิดโฟลเดอร์ที่เก็บผลของไฟล์ที่เลือก')
+$tips.SetToolTip($startButton, 'สร้างซับให้ทุกไฟล์ที่ยังไม่เสร็จในรายการ ทีละไฟล์ (Ctrl+Enter)')
+$tips.SetToolTip($stopButton, 'หยุดไฟล์ที่กำลังทำและที่รอคิว ไฟล์ที่เสร็จแล้วยังอยู่ (Esc)')
+$tips.SetToolTip($addButton, 'เพิ่มไฟล์วิดีโอ (Ctrl+O)')
+$tips.SetToolTip($removeButton, 'เอาไฟล์ที่เลือกออกจากรายการ (ไม่ได้ลบไฟล์จริง) (Delete) เลือกทั้งหมดด้วย Ctrl+A')
 
 # ---------- รายการไฟล์และแทร็กเสียง ----------
 function Get-ShownRow {
@@ -137,6 +139,11 @@ function Update-View {
     $trackHint.Text = if ($count -gt 1) { "ไฟล์นี้มี $count เสียง เลือกเสียงที่อยากได้ซับ" } elseif ($count) { 'ไฟล์นี้มีเสียงเดียว' } else { '' }
     $ui.Loading = $false
     Update-FontHint
+    $openButton.Enabled = [bool]($ui.File -and $ui.File.Out)
+    # ระหว่างทำงาน ช่องข้อความแสดงของไฟล์ที่กำลังทำ
+    if (-not $stopButton.Enabled) {
+        $preview.Text = if ($row.Tag.Srt -and (Test-Path -LiteralPath $row.Tag.Srt)) { [IO.File]::ReadAllText($row.Tag.Srt) } else { '' }
+    }
 }
 function Get-ChosenFont { if ($fontBox.SelectedIndex -gt 0) { [string]$fontBox.SelectedItem } }
 # เตือนเมื่อฟอนต์ไม่มีตัวไทย และภาษาที่พูดเป็นไทยหรือยังไม่รู้
@@ -176,12 +183,13 @@ function Add-Files($paths) {
         $ready = $media -and $media.Tracks.Count -gt 0
         $track = $media.Tracks | Sort-Object { -not $_.Default }, Number | Select-Object -First 1
         $state = if (-not $media) { 'อ่านไฟล์ไม่ได้' } elseif (-not $ready) { 'ไม่มีเสียง' } else { '' }
-        $time = if ($media) { [TimeSpan]::FromSeconds([int]$media.Seconds).ToString() } else { '-' }
+        $time = if ($media) { Format-Time $media.Seconds } else { '-' }
         $row = New-Object Windows.Forms.ListViewItem (, [string[]]($file.Name, $time, $(if ($ready) { Get-LanguageName $track.Language } else { '-' }), $state, ''))
         $row.ToolTipText = $file.FullName
-        $row.Tag = @{ Path = $file.FullName; Media = $media; Ready = $ready; Track = $track.Number; Done = $false }
-        if ($ready) { $row.SubItems[3].Text = Get-IdleText $row }
+        $row.Tag = @{ Path = $file.FullName; Media = $media; Ready = $ready; Track = $track.Number; Done = $false; State = 'Idle'; Out = $null; Srt = $null }
         [void]$list.Items.Add($row)
+        if ($ready) { Set-Row $row 'Idle' (Get-IdleText $row) } else { Set-Row $row 'Fail' $state }
+        Update-RowColor $row
     }
     $form.Cursor = 'Default'
     $status.Text = 'พร้อมใช้งาน'
@@ -190,6 +198,40 @@ function Add-Files($paths) {
 }
 
 # ---------- ทำงาน ----------
+function Set-Row($row, $state, $text) {
+    if ($row.Tag.State -eq $state -and $row.SubItems[3].Text -eq $text) { return }  # ลงค่าเดิมซ้ำทำให้แถวกะพริบ
+    $row.Tag.State = $state; $row.SubItems[3].Text = $text
+    Update-RowColor $row
+}
+function Update-RowColor($row) {
+    $row.UseItemStyleForSubItems = $false
+    foreach ($n in 0, 1, 2, 4) { $row.SubItems[$n].ForeColor = $list.ForeColor }
+    $row.SubItems[3].ForeColor = Get-StateColor $row.Tag.State
+}
+function Update-Queue {
+    $n = 0
+    foreach ($row in $job.Queue) { $n++; Set-Row $row 'Wait' "รอคิวที่ $n" }
+}
+function Get-Place { "ไฟล์ $([array]::IndexOf($job.Rows, $job.Row) + 1) จาก $($job.Rows.Count)" }
+function Format-Time($seconds) { [TimeSpan]::FromSeconds([int]$seconds).ToString() }
+function Get-Summary {
+    $done = @($job.Rows | Where-Object { $_.Tag.State -eq 'Done' }).Count
+    $failed = @($job.Rows | Where-Object { $_.Tag.State -eq 'Fail' }).Count
+    $text = $(if ($job.Stop) { 'หยุดแล้ว' } else { 'เสร็จแล้ว' }) + " $done จาก $($job.Rows.Count) ไฟล์"
+    if ($failed) { $text += "  ไม่สำเร็จ $failed ไฟล์ (แถวสีแดง ชี้เมาส์เพื่อดูสาเหตุ)" }
+    $text + "  ใช้เวลา $(Format-Time $job.Total.Elapsed.TotalSeconds)"
+}
+# ไฟล์ที่ดึงซับเดิมใช้เวลาแค่ครู่เดียว จึงไม่นับ
+function Test-Heard($row) { -not ($job.UseExisting -and (Test-HasSubtitle $row)) }
+# เวลาที่เหลือทั้งคิว คิดจากความเร็วของไฟล์ที่ถอดเสียงเสร็จแล้ว ไฟล์แรกจึงยังบอกไม่ได้
+function Get-TotalLeft([double]$stageLeft) {
+    if (-not $job.Heard -or $job.Rows.Count -lt 2) { return '' }
+    $rate = $job.Took / $job.Heard
+    $left = 0
+    if (Test-Heard $job.Row) { $left = [math]::Max($stageLeft, $rate * $job.Row.Tag.Media.Seconds - $job.Spent.Elapsed.TotalSeconds) }
+    foreach ($row in $job.Queue) { if (Test-Heard $row) { $left += $rate * $row.Tag.Media.Seconds } }
+    if ($left -ge 1) { "  ทั้งหมดราว $(Format-Time $left)" }
+}
 function Set-Busy($busy) {
     foreach ($c in $addButton, $removeButton, $trackBox, $languageBox, $fontBox, $embedBox, $outButton, $startButton) { $c.Enabled = -not $busy }
     $stopButton.Enabled = $busy
@@ -198,7 +240,7 @@ function Set-Busy($busy) {
 }
 # เปลี่ยนตัวเลือกแล้วกดเริ่มใหม่ = อยากทำซ้ำ
 function Reset-Done($rows) {
-    foreach ($row in $rows) { if ($row.Tag.Ready) { $row.Tag.Done = $false; $row.SubItems[3].Text = Get-IdleText $row; $row.ToolTipText = $row.Tag.Path } }
+    foreach ($row in $rows) { if ($row.Tag.Ready) { $row.Tag.Done = $false; Set-Row $row 'Idle' (Get-IdleText $row); $row.ToolTipText = $row.Tag.Path } }
 }
 function Start-Queue {
     $rows = @($list.Items | Where-Object { $_.Tag.Ready -and -not $_.Tag.Done })
@@ -216,15 +258,17 @@ function Start-Queue {
         if ($answer -eq 'Cancel') { return }
         $job.UseExisting = $answer -eq 'Yes'
     }
-    $job.Queue.Clear(); $job.Stop = $false
-    foreach ($row in $rows) { $job.Queue.Enqueue($row); $row.SubItems[3].Text = 'รอคิว' }
+    $job.Queue.Clear(); $job.Stop = $false; $job.Rows = $rows; $job.Heard = 0; $job.Took = 0
+    $job.Total = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($row in $rows) { $job.Queue.Enqueue($row) }
     Set-Busy $true
     Start-Next
 }
 function Start-Next {
     if ($job.Queue.Count -eq 0) {
         Set-Busy $false; $timer.Stop()
-        $status.Text = if ($job.Stop) { 'หยุดแล้ว' } else { 'เสร็จทุกไฟล์แล้ว ดูผลในช่องสถานะ' }
+        $status.Text = Get-Summary; $form.Text = 'Subtitle Maker'
+        Update-View
         return
     }
     $row = $job.Row = $job.Queue.Dequeue()
@@ -235,11 +279,13 @@ function Start-Next {
     if ($outBox.Tag) { $line += " -OutDir `"$($outBox.Tag.TrimEnd('\'))\.`"" }
     if ($embedBox.Checked) { $line += ' -Embed' }
     if (Get-ChosenFont) { $line += " -Font `"$(Get-ChosenFont)`"" }
-    $job.Clock = $null; $job.Stage = $null
+    $job.Clock = $null; $job.Stage = $null; $job.Spent = [Diagnostics.Stopwatch]::StartNew()
     $job.Process = Start-Process powershell -ArgumentList $line -WindowStyle Hidden -PassThru -RedirectStandardOutput "$($job.Dir)\log.txt" -RedirectStandardError "$($job.Dir)\error.txt"
     [void]$job.Process.Handle  # ไม่งั้นอ่าน ExitCode ไม่ได้
-    $row.SubItems[3].Text = 'กำลังทำ'; $bar.Value = 0; $preview.Clear()
-    $status.Text = "กำลังเตรียม: $($row.Text)"
+    Set-Row $row 'Run' 'กำลังเตรียม'; $row.EnsureVisible(); Update-Queue; $bar.Value = 0; $preview.Clear()
+    $form.Text = "($(Get-Place)) Subtitle Maker"
+    $status.Text = "$(Get-Place)  กำลังเตรียม  $($row.Text)"
+    Update-View
     $timer.Start()
 }
 # $null เมื่อยังไม่มีไฟล์ หรืออีกฝั่งกำลังเขียนอยู่
@@ -249,12 +295,14 @@ function Read-Status($name) {
 function Update-Progress {
     $now = Read-Status 'stage.json'
     if (-not $now) { return }
-    $status.Text = "$($stages[$now.stage])  $($job.Row.Text)"
+    $stage = $stages[$now.stage]
+    Set-Row $job.Row 'Run' $stage.Row
+    $status.Text = "$(Get-Place)  $($stage.Line)$(Get-TotalLeft)  $($job.Row.Text)"
     # แต่ละขั้นมีแถบและเวลาที่เหลือของตัวเอง
     if ($now.stage -ne $job.Stage) { $job.Stage = $now.stage; $job.Clock = $null; $bar.Value = 0 }
     if ($now.stage -eq 'embed') {
         $made = Get-Item -LiteralPath $now.partial -ErrorAction SilentlyContinue
-        if ($made) { $made.Refresh(); $bar.Value = [int](1000 * [math]::Min(1.0, $made.Length / $now.bytes)) }
+        if ($made) { $made.Refresh(); $bar.Value = [int](1000 * [math]::Min(1.0, $made.Length / $now.bytes)); Set-Row $job.Row 'Run' ('{0} {1:p0}' -f $stage.Row, ($bar.Value / 1000)) }
         return
     }
     if (-not $now.lines) { return }
@@ -266,14 +314,16 @@ function Update-Progress {
     if (-not $job.Clock) { $job.Clock = [Diagnostics.Stopwatch]::StartNew(); $job.From = $done }
     $part = [math]::Min(1.0, $done / $now.seconds)
     $bar.Value = [int]($part * 1000)
-    $left = if ($done - $job.From -gt 60) { 'เหลืออีกราว ' + [TimeSpan]::FromSeconds([int]($job.Clock.Elapsed.TotalSeconds * ($now.seconds - $done) / ($done - $job.From))).ToString() } else { 'กำลังคำนวณเวลา' }
-    $status.Text = '{0}  {1:p0}  {2}  {3}' -f $stages[$now.stage], $part, $left, $job.Row.Text
+    $seconds = if ($done - $job.From -gt 60) { $job.Clock.Elapsed.TotalSeconds * ($now.seconds - $done) / ($done - $job.From) }
+    $left = if ($null -ne $seconds) { "ขั้นนี้เหลือราว $(Format-Time $seconds)" } else { 'กำลังคำนวณเวลา' }
+    Set-Row $job.Row 'Run' ('{0} {1:p0}' -f $stage.Row, $part)
+    $status.Text = '{0}  {1}  {2:p0}  {3}{4}  {5}' -f (Get-Place), $stage.Line, $part, $left, (Get-TotalLeft $seconds), $job.Row.Text
     $text = ($lines | ForEach-Object { ($_ -replace '^\[[^\]]+\]\s*', '') }) -join "`r`n"
     if ($text -ne $preview.Text) { $preview.Text = $text; $preview.SelectionStart = $text.Length; $preview.ScrollToCaret() }
 }
 function Stop-Job {
     $job.Stop = $true
-    foreach ($row in $job.Queue) { $row.SubItems[3].Text = Get-IdleText $row }
+    foreach ($row in $job.Queue) { Set-Row $row 'Idle' (Get-IdleText $row) }
     $job.Queue.Clear()
     if ($job.Process -and -not $job.Process.HasExited) { & taskkill /T /F /PID $job.Process.Id *> $null; $job.Process.WaitForExit() }
 }
@@ -288,22 +338,23 @@ function Complete-Row {
     $row = $job.Row
     $result = Read-Status 'result.json'
     if ($job.Process.ExitCode -eq 0 -and $result) {
-        $text = $result.message; $bar.Value = 1000; $row.Tag.Done = $true
-        $job.Last = $result.out; $openButton.Enabled = $true
+        $state = 'Done'; $text = $result.message; $bar.Value = 1000; $row.Tag.Done = $true
+        $row.Tag.Out = $result.out; $row.Tag.Srt = $result.srt
+        if (Test-Heard $row) { $job.Heard += $row.Tag.Media.Seconds; $job.Took += $job.Spent.Elapsed.TotalSeconds }
         $row.ToolTipText = "$($row.Tag.Path)`n$text`n$($result.out)"
-        $preview.Text = [IO.File]::ReadAllText($result.srt); $preview.SelectionStart = 0; $preview.ScrollToCaret()
     }
     elseif ($job.Stop) {
-        $text = 'หยุดแล้ว'; $bar.Value = 0
+        $state = 'Idle'; $text = 'หยุดแล้ว'; $bar.Value = 0
         $now = Read-Status 'stage.json'
         if ($now.stage -eq 'embed') { Remove-Leftover $now.partial; $text = 'หยุดแล้ว ได้เฉพาะไฟล์ซับ' }
     }
     else {
         $why = @(Get-Content -LiteralPath "$($job.Dir)\error.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_.Trim() })
+        $state = 'Fail'
         $text = 'ไม่สำเร็จ: ' + $(if ($result) { $result.message } elseif ($why) { $why[0] } else { 'ไม่ทราบสาเหตุ' })
         $row.ToolTipText = "$($row.Tag.Path)`n$text"
     }
-    $row.SubItems[3].Text = $text
+    Set-Row $row $state $text
     Remove-Leftover $job.Dir
 }
 
@@ -311,6 +362,22 @@ $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 500
 $timer.Add_Tick({
     if ($job.Process.HasExited) { $timer.Stop(); $job.Process.WaitForExit(); Complete-Row; Start-Next } else { Update-Progress }
+})
+# คีย์ลัด ช่องที่กำลังพิมพ์หรือเลือกข้อความอยู่ยังใช้ Delete และ Ctrl+A ของตัวเอง
+$form.KeyPreview = $true
+$form.Add_KeyDown({
+    $typing = $form.ActiveControl -in $outBox, $preview, $fontBox
+    $action = switch ("$($_.KeyData)") {
+        'O, Control' { $addButton }
+        'Return, Control' { $startButton }
+        'Escape' { $stopButton }
+        'Delete' { if (-not $typing -and $list.SelectedItems.Count) { $removeButton } }
+        'A, Control' { if (-not $typing) { $list } }
+    }
+    # ปุ่มที่ปิดอยู่ปล่อยคีย์ผ่านไป เช่น Esc ยังปิดรายการที่กางอยู่ได้
+    if (-not $action -or -not $action.Enabled) { return }
+    $_.Handled = $true; $_.SuppressKeyPress = $true
+    if ($action -eq $list) { [void]$list.Focus(); foreach ($row in $list.Items) { $row.Selected = $true } } else { $action.PerformClick() }
 })
 $form.Add_DragEnter({ if ($startButton.Enabled -and $_.Data.GetDataPresent('FileDrop')) { $_.Effect = 'Copy' } })
 $form.Add_DragDrop({ Add-Files $_.Data.GetData('FileDrop') })
@@ -341,7 +408,7 @@ $outButton.Add_Click({
 })
 $startButton.Add_Click({ Start-Queue })
 $stopButton.Add_Click({ if (Confirm-User 'หยุดสร้างซับ? ไฟล์ที่ทำค้างอยู่จะไม่ถูกเก็บ (วิดีโอไม่ถูกแตะ)') { Stop-Job } })
-$openButton.Add_Click({ if (Test-Path -LiteralPath $job.Last) { & explorer.exe "/select,`"$($job.Last)`"" } })
+$openButton.Add_Click({ if (Test-Path -LiteralPath $ui.File.Out) { & explorer.exe "/select,`"$($ui.File.Out)`"" } })
 $form.Add_FormClosing({
     if ($stopButton.Enabled) {
         if (Confirm-User 'กำลังสร้างซับอยู่ ปิดเลยไหม? ไฟล์ที่ทำค้างจะไม่ถูกเก็บ') { $timer.Stop(); Stop-Job; Complete-Row } else { $_.Cancel = $true }
@@ -350,6 +417,7 @@ $form.Add_FormClosing({
 function Update-Theme {
     $colors = Set-FormTheme $form
     $note.BackColor = $colors.Note
+    foreach ($row in $list.Items) { Update-RowColor $row }
 }
 $form.ResumeLayout($false)
 Update-Theme

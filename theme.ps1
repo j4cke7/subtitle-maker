@@ -61,20 +61,28 @@ $palettes = @{
     Light = @{ Back = [Drawing.SystemColors]::Control; Text = [Drawing.SystemColors]::ControlText; Field = [Drawing.SystemColors]::Window; Note = [Drawing.Color]::FromArgb(255, 250, 230); Dim = [Drawing.Color]::DimGray }
     Dark  = @{ Back = [Drawing.Color]::FromArgb(32, 32, 32); Text = [Drawing.Color]::FromArgb(240, 240, 240); Field = [Drawing.Color]::FromArgb(45, 45, 45); Note = [Drawing.Color]::FromArgb(62, 55, 34); Dim = [Drawing.Color]::FromArgb(170, 170, 170) }
 }
+# สีช่องสถานะของแถวในรายการไฟล์
+$stateColors = @{
+    Light = @{ Idle = 'ControlText'; Wait = 'DimGray'; Run = '#0A5FB4'; Done = '#1A7F37'; Fail = '#C42B1C' }
+    Dark  = @{ Idle = '#F0F0F0'; Wait = '#AAAAAA'; Run = '#6CB8FF'; Done = '#5FD07A'; Fail = '#FF8A80' }
+}
 $headerColors = @{}
-$themeState = @{ Dark = $false }
+$themeState = @{ Used = $false; Now = 'Light' }  # Used = เคยเป็นธีมมืด Now = ชุดสีที่ลงไว้ล่าสุด
 
 function Test-DarkMode {
     if ([Environment]::OSVersion.Version.Build -lt 18362 -or [Windows.Forms.SystemInformation]::HighContrast) { return $false }
     (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction SilentlyContinue).AppsUseLightTheme -eq 0
 }
+# ใช้ธีมที่ลงไว้ ไม่ถาม Windows ใหม่ทุกแถว
+function Get-StateColor($state) { [Drawing.ColorTranslator]::FromHtml($stateColors[$themeState.Now][$state]) }
 # ลงสีทั้งหน้าต่างแล้วคืนชุดสี ให้ผู้เรียกลงสีช่องพิเศษของตัวเอง
 function Set-FormTheme($form) {
     $dark = Test-DarkMode
-    $colors = if ($dark) { $palettes.Dark } else { $palettes.Light }
+    $themeState.Now = if ($dark) { 'Dark' } else { 'Light' }
+    $colors = $palettes[$themeState.Now]
     # ยังไม่เคยเป็นธีมมืด หน้าจอปกติของ Windows ถูกอยู่แล้ว
-    if (-not $dark -and -not $themeState.Dark) { return $colors }
-    $themeState.Dark = $true
+    if (-not $dark -and -not $themeState.Used) { return $colors }
+    $themeState.Used = $true
     [Theme]::SetApp($dark)
     [Theme]::SetTitleBar($form.Handle, $dark)
     $form.BackColor = $colors.Back; $form.ForeColor = $colors.Text
