@@ -19,6 +19,7 @@ $longest = 84            # ตัวอักษรต่อซับ เกิ�
 $fewestPerMinute = 1     # ซับในไฟล์ที่มีน้อยกว่านี้น่าจะเป็นแค่ป้ายหรือไม่ครบ
 $shortest = 1.0          # ซับสั้นกว่านี้อ่านไม่ทัน
 $silentDb = -50          # เสียงที่ดังสุดยังไม่ถึงระดับนี้คือช่องว่างเปล่า
+$drift = 5.0             # สองรอบจับเวลาประโยคเดียวกันห่างกันได้ราวนี้
 
 # ประโยคที่ whisper แต่งทับความเงียบหรือดนตรี แม้โผล่ครั้งเดียว เทียบหลังตัดเว้นวรรคและเครื่องหมายแล้ว
 # ใช้กับรอบฟังทั้งเรื่องเท่านั้น ถ้าคนพูดจริง รอบหลักจะได้ยินเอง
@@ -151,9 +152,12 @@ function Restore-Times($cues, $regions) {
     Repair-Cues $result
 }
 
+# ตัวอักษรล้วน ไว้เทียบว่าเป็นประโยคเดียวกันไหม
+function Get-Letters($text) { ($text -replace '[^\p{L}\p{M}\p{Nd}]', '').ToLowerInvariant() }
+
 # ตัดบรรทัดที่ whisper แต่งเองออกจากรอบฟังทั้งเรื่อง
 function Remove-Invented($cues) {
-    $said = @($cues | ForEach-Object { ($_.Text -replace '[^\p{L}\p{M}\p{Nd}]', '').ToLowerInvariant() })
+    $said = @($cues | ForEach-Object { Get-Letters $_.Text })
     $times = @{}; foreach ($s in $said) { $times[$s]++ }
     for ($i = 0; $i -lt $said.Count; $i = $next) {
         for ($next = $i + 1; $next -lt $said.Count -and $said[$next] -eq $said[$i]; $next++) {}
@@ -165,13 +169,20 @@ function Remove-Invented($cues) {
     }
 }
 
-# บรรทัดจากรอบฟังทั้งเรื่องที่ไม่ทับกับบรรทัดของรอบหลัก
+# บรรทัดจากรอบฟังทั้งเรื่องที่ไม่ทับกับบรรทัดของรอบหลัก และไม่ใช่ประโยคเดียวกันที่จับเวลาคลาดไป
 function Select-Missed($heard, $whole, $length) {
+    $said = @($heard | ForEach-Object { [pscustomobject]@{ Start = $_.Start; End = $_.End; Letters = Get-Letters $_.Text } })
     $missed = @(foreach ($c in Remove-Invented @($whole)) {
             # เวลาจบเชื่อได้ แต่เวลาเริ่มอาจยืดย้อนข้ามช่วงเงียบยาว
             $c.Start = [math]::Max($c.Start, $c.End - 0.25 * $c.Text.Length - 0.5)
+            $letters = Get-Letters $c.Text
+            # คำสั้นๆ คนพูดซ้ำติดกันจริงได้บ่อย จึงไม่ถือว่าเป็นประโยคเดียวกัน
+            $near = if ($letters.Length -ge 10) { $drift } else { 0 }
             $taken = $false
-            foreach ($h in $heard) { if ($c.Start -lt $h.End -and $c.End -gt $h.Start) { $taken = $true; break } }
+            foreach ($h in $said) {
+                $gap = [math]::Max($c.Start - $h.End, $h.Start - $c.End)
+                if ($gap -lt 0 -or ($gap -lt $near -and $h.Letters -eq $letters)) { $taken = $true; break }
+            }
             if (-not $taken) { $c }
         })
     # ถือทั้งไฟล์เป็นช่วงพูดช่วงเดียว จะได้แบ่งบรรทัดยาวแบบเดียวกับรอบหลัก
