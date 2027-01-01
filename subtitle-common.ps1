@@ -63,14 +63,63 @@ function Read-Media($file) {
             $number++
             [pscustomobject]@{ Number = $number; Language = $_.tags.language; Title = $_.tags.title; Channels = $_.channels; Layout = $_.channel_layout; Default = $_.disposition.default -eq 1 }
         })
+    $pictures = @($media.streams | Where-Object { $_.codec_type -eq 'video' -and $_.disposition.attached_pic -ne 1 })
+    # สัดส่วนภาพตอนแสดงจริง นับพิกเซลที่ไม่เป็นสี่เหลี่ยมจัตุรัสและวิดีโอที่ถ่ายแนวตั้ง
+    $aspect = 16 / 9
+    $v = $pictures | Select-Object -First 1
+    if ($v.width -and $v.height) {
+        $aspect = $v.width / $v.height
+        if ("$($v.sample_aspect_ratio)" -match '^([1-9]\d*):([1-9]\d*)$') { $aspect *= [double]$Matches[1] / [double]$Matches[2] }
+        $turn = [int](@($v.side_data_list.rotation) | Where-Object { $_ } | Select-Object -First 1)
+        if ([math]::Abs($turn) % 180 -eq 90) { $aspect = 1 / $aspect }
+    }
     [pscustomobject]@{
         Seconds        = [double]$media.format.duration
         Tracks         = $tracks
-        Pictures       = @($media.streams | Where-Object { $_.codec_type -eq 'video' -and $_.disposition.attached_pic -ne 1 }).Count
+        Pictures       = $pictures.Count
+        Aspect         = $aspect
+        Attachments    = @($media.streams | Where-Object { $_.codec_type -eq 'attachment' }).Count
         Subtitles      = @($media.streams | Where-Object { $_.codec_type -eq 'subtitle' } | ForEach-Object {
                 [pscustomobject]@{ Codec = $_.codec_name; Language = $_.tags.language; Title = $_.tags.title; Forced = $_.disposition.forced -eq 1 }
             })
     }
+}
+
+# ชื่อตระกูลฟอนต์ในเครื่อง แบบที่โปรแกรมเล่นใช้หา Windows ตัดชื่อยาวเหลือ 31 ตัวอักษร
+function Get-FontNames {
+    Add-Type -AssemblyName System.Drawing
+    (New-Object Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }
+}
+
+$fontFaces = @{}
+# ชื่อ -> หน้าอักษรปกติ (หรือหน้าเดียวที่มี) สร้างครั้งแรกที่ใช้ เพราะต้องเปิดดูทุกฟอนต์
+function Read-FontFaces {
+    Add-Type -AssemblyName PresentationCore
+    $faces = foreach ($family in [Windows.Media.Fonts]::SystemFontFamilies) {
+        foreach ($typeface in $family.GetTypefaces()) {
+            $glyphs = $null
+            if (-not $typeface.TryGetGlyphTypeface([ref]$glyphs) -or $glyphs.StyleSimulations -ne 'None') { continue }
+            $rank = [math]::Abs($glyphs.Weight.ToOpenTypeWeight() - 400) + $(if ("$($glyphs.Style)" -ne 'Normal') { 1000 } else { 0 })
+            foreach ($name in $glyphs.Win32FamilyNames.Values) { [pscustomobject]@{ Name = $name; Rank = $rank; Glyphs = $glyphs } }
+        }
+    }
+    foreach ($face in $faces | Sort-Object Rank) {
+        foreach ($key in $face.Name, $face.Name.Substring(0, [math]::Min(31, $face.Name.Length))) {
+            if (-not $fontFaces[$key]) { $fontFaces[$key] = $face }
+        }
+    }
+}
+
+# ฟอนต์ตามชื่อ: Name ที่จะเขียนลง .ass, File ที่จะแนบ (หาไม่เจอเป็น $null), Thai มีตัวไทยไหม ($null = ไม่รู้)
+# คืน $null เมื่อเครื่องไม่มีฟอนต์ชื่อนี้
+function Resolve-Font($name) {
+    if (-not $fontFaces.Count) { Read-FontFaces }
+    $face = $fontFaces[$name]
+    if ($face) {
+        return [pscustomobject]@{ Name = $face.Name; File = $face.Glyphs.FontUri.LocalPath; Thai = $face.Glyphs.CharacterToGlyphMap.ContainsKey(0x0E01) }
+    }
+    $listed = Get-FontNames | Where-Object { $_ -eq $name } | Select-Object -First 1
+    if ($listed) { [pscustomobject]@{ Name = $listed; File = $null; Thai = $null } }
 }
 
 # ลำดับของซับข้อความในไฟล์ที่เป็นภาษาเดียวกับเสียง หรือ $null ถ้าไม่มี

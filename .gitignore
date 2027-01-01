@@ -1,4 +1,6 @@
 *.mkv
 *.mp4
 *.srt
+*.ass
+settings.json
 *.partial.*

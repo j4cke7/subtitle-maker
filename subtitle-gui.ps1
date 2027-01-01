@@ -10,6 +10,7 @@ Add-Type -Namespace Native -Name Win -MemberDefinition @'
 . (Join-Path $PSScriptRoot 'subtitle-common.ps1')
 . (Join-Path $PSScriptRoot 'theme.ps1')
 $engine = Join-Path $PSScriptRoot 'make-subtitle.ps1'
+$settings = Join-Path $PSScriptRoot 'settings.json'  # จำฟอนต์ที่เลือกไว้
 $stages = @{
     audio  = 'ขั้นที่ 1: ดึงเสียงออกจากวิดีโอ'
     speech = 'ขั้นที่ 2: หาช่วงที่มีคนพูด'
@@ -49,34 +50,46 @@ $removeButton = Add-Control Button 'เอาออก' 144 14 100 34
 $countLabel = Add-Control Label '' 664 21 180 24 'Top,Right'
 $countLabel.TextAlign = 'TopRight'
 
-$list = Add-Control ListView '' 16 58 828 150 'Top,Bottom,Left,Right'
+$list = Add-Control ListView '' 16 58 828 132 'Top,Bottom,Left,Right'
 $list.View = 'Details'; $list.FullRowSelect = $true; $list.HideSelection = $false; $list.ShowItemToolTips = $true
 foreach ($col in @('ไฟล์', 298), @('ความยาว', 80), @('เสียงที่จะถอด', 130), @('สถานะ', 255), @('ที่', 40)) { [void]$list.Columns.Add($col[0], $col[1]) }
 # เลขแถวเก็บเป็นช่องสุดท้ายแต่แสดงหน้าสุด ชื่อไฟล์จึงยังเป็นข้อความหลักของแถว
 $list.Columns[4].DisplayIndex = 0; $list.Columns[4].TextAlign = 'Right'
 
-[void](Add-Control Label 'เสียงที่จะถอด' 16 223 110 24 'Bottom,Left')
-$trackBox = Add-Control ComboBox '' 130 220 330 28 'Bottom,Left'
+[void](Add-Control Label 'เสียงที่จะถอด' 16 205 110 24 'Bottom,Left')
+$trackBox = Add-Control ComboBox '' 130 202 330 28 'Bottom,Left'
 $trackBox.DropDownStyle = 'DropDownList'
-$trackHint = Add-Control Label '' 470 223 374 24 'Bottom,Left,Right'
-[void](Add-Control Label 'ภาษาที่พูด' 16 259 110 24 'Bottom,Left')
-$languageBox = Add-Control ComboBox '' 130 256 330 28 'Bottom,Left'
+$trackHint = Add-Control Label '' 470 205 374 24 'Bottom,Left,Right'
+[void](Add-Control Label 'ภาษาที่พูด' 16 241 110 24 'Bottom,Left')
+$languageBox = Add-Control ComboBox '' 130 238 330 28 'Bottom,Left'
 $languageBox.DropDownStyle = 'DropDownList'
 [void]$languageBox.Items.Add('ให้โปรแกรมฟังเอง (แนะนำ)')
 [void]$languageBox.Items.AddRange(@($languages.Name))
 $languageBox.SelectedIndex = 0
-[void](Add-Control Label 'เลือกเองเมื่อโปรแกรมฟังแล้วเดาภาษาผิด' 470 259 374 24 'Bottom,Left,Right')
-[void](Add-Control Label 'เก็บซับไว้ที่' 16 295 110 24 'Bottom,Left')
-$outBox = Add-Control TextBox '' 130 292 570 28 'Bottom,Left,Right'
+[void](Add-Control Label 'เลือกเองเมื่อโปรแกรมฟังแล้วเดาภาษาผิด' 470 241 374 24 'Bottom,Left,Right')
+[void](Add-Control Label 'เก็บซับไว้ที่' 16 277 110 24 'Bottom,Left')
+$outBox = Add-Control TextBox '' 130 274 570 28 'Bottom,Left,Right'
 $outBox.ReadOnly = $true; $outBox.Text = 'ข้างไฟล์วิดีโอ'
-$outButton = Add-Control Button 'เปลี่ยน...' 708 290 136 32 'Bottom,Right'
+$outButton = Add-Control Button 'เปลี่ยน...' 708 272 136 32 'Bottom,Right'
 
-$embedBox = Add-Control CheckBox 'ใส่ซับเข้าไฟล์วิดีโอด้วย (ได้วิดีโอใหม่ .sub.mkv อีกไฟล์ ขนาดพอๆ กับต้นฉบับ คุณภาพเท่าเดิม)' 130 326 714 28 'Bottom,Left,Right'
-$note = Add-Control Label "ซับจะเป็นภาษาเดียวกับที่พูดในวิดีโอ ไม่ใช่คำแปล ไฟล์วิดีโอไม่ถูกแก้ไข ได้ไฟล์ .srt แยกออกมา`nช่วงที่มีเพลง เสียงเบา หรือพูดซ้อนกันอาจผิดหรือขาดบ้าง ลองเปิดดูคู่กับหนังก่อนใช้จริง" 16 366 828 52 'Bottom,Left,Right'
+[void](Add-Control Label 'ฟอนต์ซับ' 16 313 110 24 'Bottom,Left')
+$fontBox = Add-Control ComboBox '' 130 310 330 28 'Bottom,Left'
+$fontBox.DropDownStyle = 'DropDownList'
+# พิมพ์ชื่อต่อกันได้ ช่องจะกระโดดไปหาชื่อนั้น
+$fontBox.AutoCompleteSource = 'ListItems'; $fontBox.AutoCompleteMode = 'Append'
+[void]$fontBox.Items.Add('ตามโปรแกรมเล่นหนัง (ไม่กำหนด)')
+[void]$fontBox.Items.AddRange(@(Get-FontNames))
+$fontBox.SelectedIndex = 0
+$sample = Add-Control Label '' 470 309 226 30 'Bottom,Left'
+$sample.TextAlign = 'MiddleLeft'; $sample.UseMnemonic = $false; $sample.AutoEllipsis = $true
+$fontHint = Add-Control Label '' 702 313 142 24 'Bottom,Left,Right'
+
+$embedBox = Add-Control CheckBox 'ใส่ซับเข้าไฟล์วิดีโอด้วย (ได้วิดีโอใหม่ .sub.mkv อีกไฟล์ ขนาดพอๆ กับต้นฉบับ คุณภาพเท่าเดิม)' 130 344 714 28 'Bottom,Left,Right'
+$note = Add-Control Label "ซับจะเป็นภาษาเดียวกับที่พูดในวิดีโอ ไม่ใช่คำแปล ไฟล์วิดีโอไม่ถูกแก้ไข ได้ไฟล์ .srt แยกออกมา`nช่วงที่มีเพลง เสียงเบา หรือพูดซ้อนกันอาจผิดหรือขาดบ้าง ลองเปิดดูคู่กับหนังก่อนใช้จริง" 16 384 828 52 'Bottom,Left,Right'
 $note.Padding = New-Object Windows.Forms.Padding 8, 5, 8, 4
 
-[void](Add-Control Label 'ข้อความที่ถอดได้' 16 428 200 22 'Bottom,Left')
-$preview = Add-Control TextBox '' 16 452 828 110 'Bottom,Left,Right'
+[void](Add-Control Label 'ข้อความที่ถอดได้' 16 446 200 22 'Bottom,Left')
+$preview = Add-Control TextBox '' 16 470 828 92 'Bottom,Left,Right'
 $preview.Multiline = $true; $preview.ReadOnly = $true; $preview.ScrollBars = 'Vertical'
 $bar = Add-Control ProgressBar '' 16 572 828 16 'Bottom,Left,Right'
 $bar.Maximum = 1000
@@ -93,6 +106,7 @@ $startButton.Font = New-Object Drawing.Font 'Segoe UI', 10, ([Drawing.FontStyle]
 $tips = New-Object Windows.Forms.ToolTip
 $tips.AutoPopDelay = 20000
 $tips.SetToolTip($trackBox, 'หนังบางเรื่องมีหลายเสียง เช่น ไทยกับอังกฤษ ซับจะเป็นภาษาของเสียงที่เลือก')
+$tips.SetToolTip($fontBox, 'เลือกแล้วได้ไฟล์ .ass ที่ระบุฟอนต์เพิ่มจาก .srt และถ้าใส่ซับเข้าวิดีโอจะแนบฟอนต์ไปด้วย')
 $tips.SetToolTip($embedBox, 'ไฟล์เดียวมีซับติดไปด้วย ย้ายหรือก๊อปสะดวก ต้นฉบับยังอยู่ ดูไฟล์ใหม่ให้พอใจก่อนแล้วค่อยลบเอง')
 $tips.SetToolTip($openButton, 'เปิดโฟลเดอร์ของไฟล์ล่าสุดที่ทำเสร็จ')
 $tips.SetToolTip($startButton, 'สร้างซับให้ทุกไฟล์ที่ยังไม่เสร็จในรายการ ทีละไฟล์')
@@ -122,6 +136,24 @@ function Update-View {
     }
     $trackHint.Text = if ($count -gt 1) { "ไฟล์นี้มี $count เสียง เลือกเสียงที่อยากได้ซับ" } elseif ($count) { 'ไฟล์นี้มีเสียงเดียว' } else { '' }
     $ui.Loading = $false
+    Update-FontHint
+}
+function Get-ChosenFont { if ($fontBox.SelectedIndex -gt 0) { [string]$fontBox.SelectedItem } }
+# เตือนเมื่อฟอนต์ไม่มีตัวไทย และภาษาที่พูดเป็นไทยหรือยังไม่รู้
+function Update-FontHint {
+    $name = Get-ChosenFont
+    $code = Get-ChosenLanguage
+    if ($code -eq 'auto') { $code = if ($ui.File) { $ui.File.Media.Tracks[$ui.File.Track - 1].Language } }
+    $spoken = Get-Language $code
+    $noThai = $name -and (-not $spoken -or $spoken.Code -eq 'th') -and (Resolve-Font $name).Thai -eq $false
+    $fontHint.Text = if ($noThai) { 'ฟอนต์นี้ไม่มีตัวไทย' } else { '' }
+}
+function Update-Sample {
+    $name = Get-ChosenFont
+    $sample.Text = if ($name) { 'ตัวอย่างซับ Subtitle 123' } else { '' }
+    $sample.Font = $form.Font
+    # บางฟอนต์ไม่มีตัวธรรมดาให้วาดตัวอย่าง ใช้ฟอนต์ของหน้าต่างแทน
+    if ($name) { try { $sample.Font = New-Object Drawing.Font $name, 12 } catch {} }
 }
 function Get-ChosenLanguage { if ($languageBox.SelectedIndex -gt 0) { $languages[$languageBox.SelectedIndex - 1].Code } else { 'auto' } }
 function Test-HasSubtitle($row) { $null -ne (Find-SpokenSubtitle $row.Tag.Media $row.Tag.Track (Get-ChosenLanguage)) }
@@ -159,7 +191,7 @@ function Add-Files($paths) {
 
 # ---------- ทำงาน ----------
 function Set-Busy($busy) {
-    foreach ($c in $addButton, $removeButton, $trackBox, $languageBox, $embedBox, $outButton, $startButton) { $c.Enabled = -not $busy }
+    foreach ($c in $addButton, $removeButton, $trackBox, $languageBox, $fontBox, $embedBox, $outButton, $startButton) { $c.Enabled = -not $busy }
     $stopButton.Enabled = $busy
     # กันเครื่องหลับระหว่างทำงาน
     [void][Native.Win]::SetThreadExecutionState($(if ($busy) { [uint32]'0x80000001' } else { [uint32]'0x80000000' }))
@@ -202,6 +234,7 @@ function Start-Next {
     if ($job.UseExisting) { $line += ' -UseExisting' }
     if ($outBox.Tag) { $line += " -OutDir `"$($outBox.Tag.TrimEnd('\'))\.`"" }
     if ($embedBox.Checked) { $line += ' -Embed' }
+    if (Get-ChosenFont) { $line += " -Font `"$(Get-ChosenFont)`"" }
     $job.Clock = $null; $job.Stage = $null
     $job.Process = Start-Process powershell -ArgumentList $line -WindowStyle Hidden -PassThru -RedirectStandardOutput "$($job.Dir)\log.txt" -RedirectStandardError "$($job.Dir)\error.txt"
     [void]$job.Process.Handle  # ไม่งั้นอ่าน ExitCode ไม่ได้
@@ -263,7 +296,7 @@ function Complete-Row {
     elseif ($job.Stop) {
         $text = 'หยุดแล้ว'; $bar.Value = 0
         $now = Read-Status 'stage.json'
-        if ($now.stage -eq 'embed') { Remove-Leftover $now.partial; $text = 'หยุดแล้ว ได้เฉพาะไฟล์ซับ .srt' }
+        if ($now.stage -eq 'embed') { Remove-Leftover $now.partial; $text = 'หยุดแล้ว ได้เฉพาะไฟล์ซับ' }
     }
     else {
         $why = @(Get-Content -LiteralPath "$($job.Dir)\error.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_.Trim() })
@@ -294,8 +327,13 @@ $trackBox.Add_SelectedIndexChanged({
     $ui.File.Track = $trackBox.SelectedIndex + 1
     Reset-Done @(Get-ShownRow)
     (Get-ShownRow).SubItems[2].Text = Get-LanguageName $ui.File.Media.Tracks[$trackBox.SelectedIndex].Language
+    Update-FontHint
 })
-$languageBox.Add_SelectedIndexChanged({ Reset-Done $list.Items })
+$languageBox.Add_SelectedIndexChanged({ Reset-Done $list.Items; Update-FontHint })
+$fontBox.Add_SelectedIndexChanged({
+    Update-Sample; Update-FontHint; Reset-Done $list.Items
+    try { ConvertTo-Json @{ font = Get-ChosenFont } | Set-Content -LiteralPath $settings -Encoding UTF8 -ErrorAction Stop } catch {}
+})
 $embedBox.Add_CheckedChanged({ Reset-Done $list.Items })
 $outButton.Add_Click({
     $d = New-Object Windows.Forms.FolderBrowserDialog
@@ -319,5 +357,10 @@ $themeWatcher = New-Object ThemeWatcher $form.Handle
 $themeWatcher.Add_Changed({ Update-Theme })
 Update-Numbers
 Update-View
+# ไฟล์หายหรือเสีย หรือฟอนต์ถูกถอนไปแล้ว ให้กลับไปตัวเลือกแรก
+try {
+    $saved = [string](Get-Content -LiteralPath $settings -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json).font
+    $fontBox.SelectedIndex = [math]::Max(0, $fontBox.Items.IndexOf($saved))
+} catch {}
 if ($missingTools) { Show-Error "ไม่พบ: $($missingTools -join ', ') ใน $HOME\Tools"; return }
 if (-not $NoShow) { [void]$form.ShowDialog() }

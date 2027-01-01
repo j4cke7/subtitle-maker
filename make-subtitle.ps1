@@ -7,6 +7,7 @@ param(
     [string]$OutDir,              # ไม่ใส่ = ข้างวิดีโอ
     [switch]$UseExisting,         # ถ้าในไฟล์มีซับข้อความภาษาที่พูดอยู่แล้ว ดึงมาใช้แทนการถอดเสียง
     [switch]$Embed,               # สร้างวิดีโอ .sub.mkv ที่มีซับอยู่ในไฟล์ด้วย ไม่มีผลเมื่อใช้ซับที่มากับไฟล์
+    [string]$Font,                # ชื่อฟอนต์ในเครื่อง ใส่แล้วได้ .ass ที่ระบุฟอนต์เพิ่มอีกไฟล์ และแทร็กในวิดีโอใช้ไฟล์นี้
     [string]$StatusDir            # ที่เก็บไฟล์ชั่วคราวและสถานะ หน้าต่างโปรแกรมใช้อ่านความคืบหน้า
 )
 . (Join-Path $PSScriptRoot 'subtitle-common.ps1')
@@ -191,9 +192,36 @@ function Repair-Cues($cues) {
     $result
 }
 
-function Get-FreeName($folder, $name, $type) {
+function Format-AssStamp($seconds) {
+    $t = [TimeSpan]::FromMilliseconds([math]::Round($seconds * 100) * 10)
+    '{0}:{1:mm\:ss\.ff}' -f [math]::Floor($t.TotalHours), $t
+}
+
+# ซับชุดเดียวกับ .srt แต่ระบุฟอนต์และหน้าตาไว้ด้วย
+function Write-Ass($cues, $out, $fontName, $aspect) {
+    $height = [int][math]::Round(1920 / $aspect)
+    $head = @(
+        '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1920', "PlayResY: $height", 'ScaledBorderAndShadow: yes', 'WrapStyle: 0', ''
+        '[V4+ Styles]'
+        'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding'
+        "Style: Default,$fontName,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,3.5,1.5,2,45,45,45,1", ''
+        '[Events]'
+        'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text'
+    )
+    $events = foreach ($c in $cues) {
+        # \ { } มีความหมายพิเศษใน ASS ตัว U+2060 ที่มองไม่เห็นกันไม่ให้ \ กลายเป็นคำสั่ง
+        $text = $c.Text.Replace('\', "\$([char]0x2060)").Replace('{', '\{').Replace('}', '\}') -replace '\r?\n', '\N'
+        "Dialogue: 0,$(Format-AssStamp $c.Start),$(Format-AssStamp $c.End),Default,,0,0,0,,$text"
+    }
+    [IO.File]::WriteAllText($out, ((@($head) + @($events)) -join "`r`n") + "`r`n", (New-Object Text.UTF8Encoding $true))
+}
+
+# ชื่อถูกใช้แล้วถ้ามีไฟล์นั้น หรือมีไฟล์ชื่อเดียวกันนามสกุล $also ที่จะเขียนคู่กัน
+function Get-FreeName($folder, $name, $type, $also) {
     $out = Join-Path $folder "$name$type"
-    for ($n = 2; Test-Path -LiteralPath $out; $n++) { $out = Join-Path $folder "$name.$n$type" }
+    for ($n = 2; (Test-Path -LiteralPath $out) -or ($also -and (Test-Path -LiteralPath ([IO.Path]::ChangeExtension($out, $also)))); $n++) {
+        $out = Join-Path $folder "$name.$n$type"
+    }
     $out
 }
 
@@ -205,7 +233,7 @@ function Assert-FreeSpace($folder, $file) {
 }
 
 # วิดีโอใหม่ที่มีซับอยู่ในไฟล์ ภาพและเสียงคัดลอกตรงๆ คุณภาพเท่าเดิม
-function Add-Subtitle($file, $media, $srt, $spoken, $folder) {
+function Add-Subtitle($file, $media, $sub, $spoken, $folder, $fontFile) {
     $out = Get-FreeName $folder "$($file.BaseName).sub" '.mkv'
     $partial = $out -replace '\.mkv$', '.partial.mkv'
     $new = $media.Subtitles.Count
@@ -213,13 +241,22 @@ function Add-Subtitle($file, $media, $srt, $spoken, $folder) {
     $convert = for ($i = 0; $i -lt $new; $i++) { if ($media.Subtitles[$i].Codec -eq 'mov_text') { "-c:s:$i"; 'srt' } }
     # มีซับเดิมอยู่แล้วให้คงตัวหลักเดิมไว้ ผู้ใช้เลือกซับใหม่จากเมนูได้
     $main = if ($new) { '0' } else { 'default' }
+    $codec = if ([IO.Path]::GetExtension($sub) -eq '.ass') { 'ass' } else { 'srt' }
+    # แนบไฟล์ฟอนต์ไปด้วย เครื่องอื่นที่ไม่มีฟอนต์นี้จะได้แสดงเหมือนกัน ไฟล์แนบเดิมอยู่ครบ
+    $attach = if ($fontFile) {
+        $type = if ([IO.Path]::GetExtension($fontFile) -eq '.otf') { 'application/vnd.ms-opentype' } else { 'application/x-truetype-font' }
+        '-attach'; $fontFile; "-metadata:s:t:$($media.Attachments)"; "mimetype=$type"
+        # ไม่ตั้งชื่อเอง ffmpeg จะเก็บตำแหน่งเต็มในเครื่องลงไฟล์
+        "-metadata:s:t:$($media.Attachments)"; "filename=$(Split-Path $fontFile -Leaf)"
+    }
     Write-Status 'stage.json' @{ stage = 'embed'; bytes = $file.Length; partial = $partial }
     try {
-        Invoke-Tool $tools.ffmpeg (@('-v', 'error', '-nostdin', '-y', '-fflags', '+genpts', '-i', $file.FullName, '-i', $srt, '-map', '0:V', '-map', '0:a', '-map', '0:s?', '-map', '1:0', '-map', '0:t?',
-                '-c', 'copy') + $convert + @("-c:s:$new", 'srt', "-metadata:s:s:$new", "language=$((Get-Language $spoken).Tags[0])", "-metadata:s:s:$new", 'title=Subtitle Maker',
+        Invoke-Tool $tools.ffmpeg (@('-v', 'error', '-nostdin', '-y', '-fflags', '+genpts', '-i', $file.FullName, '-i', $sub, '-map', '0:V', '-map', '0:a', '-map', '0:s?', '-map', '1:0', '-map', '0:t?',
+                '-c', 'copy') + $convert + $attach + @("-c:s:$new", $codec, "-metadata:s:s:$new", "language=$((Get-Language $spoken).Tags[0])", "-metadata:s:s:$new", 'title=Subtitle Maker',
                 "-disposition:s:$new", $main, '-max_interleave_delta', 0, $partial)) 'embed'
         $done = Read-Media $partial
         if (-not $done -or $done.Pictures -ne $media.Pictures -or $done.Tracks.Count -ne $media.Tracks.Count -or $done.Subtitles.Count -ne $new + 1) { throw 'แทร็กในไฟล์ใหม่ไม่ครบ' }
+        if ($done.Attachments -ne $media.Attachments + [int][bool]$fontFile) { throw 'ไฟล์แนบในไฟล์ใหม่ไม่ครบ' }
         if ($done.Seconds -lt $media.Seconds - 2) { throw 'ไฟล์ใหม่สั้นกว่าต้นฉบับ' }
         [IO.File]::Move($partial, $out)
     }
@@ -298,12 +335,12 @@ function Get-SpokenText($file, $audio, $language) {
     @{ Language = $whole.Language; Cues = @(Repair-Cues $cues) }
 }
 
-function Get-SrtPath($folder, $name, $spoken, $existing) {
+function Get-SrtPath($folder, $name, $spoken, $existing, $also) {
     # รหัสภาษาต้องอยู่ติด .srt เสมอ เพราะโปรเจ็กต์แปลซับอ่านภาษาจากตรงนั้น
-    $out = Join-Path $folder "$name.$spoken.srt"
-    if (-not (Test-Path -LiteralPath $out)) { return $out }
+    $out = Get-FreeName $folder $name ".$spoken.srt" $also
+    if ($out -eq (Join-Path $folder "$name.$spoken.srt")) { return $out }
     # ชื่อซ้ำ: ใส่ .ai ให้ซับที่ถอดจากเสียง จะได้รู้ว่าไฟล์ไหนโปรแกรมทำ
-    Get-FreeName $folder $(if ($existing) { "$name.embedded" } else { "$name.ai" }) ".$spoken.srt"
+    Get-FreeName $folder $(if ($existing) { "$name.embedded" } else { "$name.ai" }) ".$spoken.srt" $also
 }
 
 function New-Subtitle($file) {
@@ -312,6 +349,9 @@ function New-Subtitle($file) {
     if (-not $media.Tracks) { throw 'วิดีโอนี้ไม่มีเสียง' }
     if ($Track -lt 1 -or $Track -gt $media.Tracks.Count) { throw "ไม่มีแทร็กเสียงที่ $Track (มี $($media.Tracks.Count))" }
 
+    $face = if ($Font) { Resolve-Font $Font }  # ชื่อผิดต้องรู้ก่อนถอดเสียง
+    if ($Font -and -not $face) { throw "ไม่มีฟอนต์ '$Font' ในเครื่องนี้" }
+
     $index = if ($UseExisting) { Find-SpokenSubtitle $media $Track $Language }
     $existing = $null -ne $index
     $folder = if ($OutDir) { (Get-Item -LiteralPath $OutDir).FullName.TrimEnd('.').TrimEnd('\') + '\' } else { $file.DirectoryName }
@@ -319,15 +359,25 @@ function New-Subtitle($file) {
     $found = if ($existing) { Get-ExistingText $file $media $index } else { Get-SpokenText $file $media.Tracks[$Track - 1] $Language }
     $spoken = $found.Language; $cues = $found.Cues
 
-    $out = Get-SrtPath $folder $file.BaseName $spoken $existing
+    $out = Get-SrtPath $folder $file.BaseName $spoken $existing $(if ($face) { '.ass' })
     $number = 0
     $text = foreach ($c in $cues) { $number++; "$number`r`n$(Format-Stamp $c.Start) --> $(Format-Stamp $c.End)`r`n$($c.Text)`r`n" }
     # BOM ช่วยให้โปรแกรมเล่นรุ่นเก่ารู้ว่าเป็น UTF-8 ไม่งั้นภาษาไทยเพี้ยน
     [IO.File]::WriteAllText($out, ($text -join "`r`n"), (New-Object Text.UTF8Encoding $true))
     $result = @{ out = $out; srt = $out; message = "เสร็จ: ภาษา$(Get-LanguageName $spoken) $($cues.Count) บรรทัด" }
+    $sub = $out
+    if ($face) {
+        $sub = [IO.Path]::ChangeExtension($out, '.ass')
+        Write-Ass $cues $sub $face.Name $media.Aspect
+        $result.message += " มี .ass ฟอนต์ $($face.Name)"
+    }
     if ($existing) { $result.message += ' (ซับที่มากับไฟล์)' }
     elseif ($Embed) {
-        try { $result.out = Add-Subtitle $file $media $out $spoken $folder; $result.message += ' ใส่ในวิดีโอแล้ว' }
+        try {
+            $result.out = Add-Subtitle $file $media $sub $spoken $folder $face.File
+            $result.message += ' ใส่ในวิดีโอแล้ว'
+            if ($face -and -not $face.File) { $result.message += ' (หาไฟล์ฟอนต์ไม่เจอ จึงไม่ได้แนบไปกับวิดีโอ)' }
+        }
         catch { $result.message = "ได้ไฟล์ซับแล้ว แต่ใส่ในวิดีโอไม่สำเร็จ: $($_.Exception.Message)" }
     }
     $result
