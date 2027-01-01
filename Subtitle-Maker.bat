@@ -1,2 +1,2 @@
 @echo off
-start "" powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0subtitle-gui.ps1"
+start "" conhost --headless powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0subtitle-gui.ps1"
