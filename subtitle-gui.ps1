@@ -9,6 +9,7 @@ Add-Type -Namespace Native -Name Win -MemberDefinition @'
 [Windows.Forms.Application]::EnableVisualStyles()
 . (Join-Path $PSScriptRoot 'subtitle-common.ps1')
 . (Join-Path $PSScriptRoot 'theme.ps1')
+. (Join-Path $PSScriptRoot 'reader.ps1')
 $engine = Join-Path $PSScriptRoot 'make-subtitle.ps1'
 $settings = Join-Path $PSScriptRoot 'settings.json'  # จำฟอนต์ที่เลือกไว้
 $stages = @{
@@ -19,7 +20,7 @@ $stages = @{
     existing = @{ Row = 'ดึงซับที่มี'; Line = 'ดึงซับที่มากับไฟล์' }
     embed    = @{ Row = 'ใส่ซับเข้าวิดีโอ'; Line = 'ขั้นที่ 5: ใส่ซับเข้าไฟล์วิดีโอ' }
 }
-$ui = @{ File = $null; Loading = $false }  # ข้อมูลไฟล์ที่ช่องเลือกเสียงกำลังแสดง
+$ui = @{ File = $null; Loading = $false; Waiting = $false }  # File = ไฟล์ที่ช่องเลือกเสียงกำลังแสดง Waiting = รอวาดหลังเลือกแถว
 $job = @{ Queue = New-Object System.Collections.Queue; Rows = @(); Row = $null; Process = $null; Dir = $null; Clock = $null; Total = $null; Spent = $null; Heard = 0; Took = 0; Stop = $false; UseExisting = $false; From = 0; Stage = $null }
 
 function Show-Error($text) { [void][Windows.Forms.MessageBox]::Show($form, $text, 'Subtitle Maker', 'OK', 'Warning') }
@@ -169,33 +170,57 @@ function Update-Numbers {
     foreach ($row in $list.Items) { $row.SubItems[4].Text = "$($row.Index + 1)" }
     $countLabel.Text = "รวม $($list.Items.Count) ไฟล์"
 }
+# ใส่ชื่อไฟล์ลงรายการทันที ข้อมูลในไฟล์อ่านอยู่เบื้องหลัง หน้าต่างจึงไม่ค้าง
 function Add-Files($paths) {
-    $form.Cursor = 'WaitCursor'
     $files = foreach ($p in $paths) {
         $item = Get-Item -LiteralPath $p -ErrorAction SilentlyContinue
         if ($item.PSIsContainer) { Get-FolderVideos $item.FullName } elseif ($item -and $videoTypes -contains $item.Extension) { $item }
     }
-    $n = 0
+    $known = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($row in $list.Items) { [void]$known.Add($row.Tag.Path) }
+    $list.BeginUpdate()
     foreach ($file in $files) {
-        $n++; $status.Text = "กำลังอ่านไฟล์ $n/$(@($files).Count): $($file.Name)"; $status.Refresh()
-        if ($list.Items | Where-Object { $_.Tag.Path -eq $file.FullName }) { continue }
-        $media = Read-Media $file.FullName
-        $ready = $media -and $media.Tracks.Count -gt 0
-        $track = $media.Tracks | Sort-Object { -not $_.Default }, Number | Select-Object -First 1
-        $state = if (-not $media) { 'อ่านไฟล์ไม่ได้' } elseif (-not $ready) { 'ไม่มีเสียง' } else { '' }
-        $time = if ($media) { Format-Time $media.Seconds } else { '-' }
-        $row = New-Object Windows.Forms.ListViewItem (, [string[]]($file.Name, $time, $(if ($ready) { Get-LanguageName $track.Language } else { '-' }), $state, ''))
+        if (-not $known.Add($file.FullName)) { continue }
+        $row = New-Object Windows.Forms.ListViewItem (, [string[]]($file.Name, '', '', '', ''))
         $row.ToolTipText = $file.FullName
-        $row.Tag = @{ Path = $file.FullName; Media = $media; Ready = $ready; Track = $track.Number; Done = $false; State = 'Idle'; Out = $null; Srt = $null }
+        # Media = $null จนกว่าจะอ่านเสร็จ Ready = อ่านแล้วและมีเสียงให้ถอด
+        $row.Tag = @{ Path = $file.FullName; Media = $null; Ready = $false; Track = $null; Done = $false; State = 'Idle'; Out = $null; Srt = $null }
         [void]$list.Items.Add($row)
-        if ($ready) { Set-Row $row 'Idle' (Get-IdleText $row) } else { Set-Row $row 'Fail' $state }
-        Update-RowColor $row
+        Set-Row $row 'Wait' 'กำลังอ่าน'
+        Start-Read $row $readMedia @((Join-Path $PSScriptRoot 'subtitle-common.ps1'), $file.FullName)
     }
-    $form.Cursor = 'Default'
-    $status.Text = 'พร้อมใช้งาน'
+    $list.EndUpdate()
     Update-Numbers
-    Update-View
+    Update-Reading
 }
+$readMedia = {
+    param($common, $path)
+    if (-not (Get-Command Read-Media -ErrorAction Ignore)) { . $common }  # ที่เดิมถูกใช้ซ้ำ โหลดครั้งแรกครั้งเดียวพอ
+    Read-Media $path
+}
+function Complete-Read($row, $media) {
+    $f = $row.Tag
+    $f.Media = $media
+    $f.Ready = $media -and $media.Tracks.Count -gt 0
+    $track = $media.Tracks | Sort-Object { -not $_.Default }, Number | Select-Object -First 1
+    $f.Track = $track.Number
+    $row.SubItems[1].Text = if ($media) { Format-Time $media.Seconds } else { '-' }
+    $row.SubItems[2].Text = if ($f.Ready) { Get-LanguageName $track.Language } else { '-' }
+    if ($f.Ready) { Set-Row $row 'Idle' (Get-IdleText $row) } else { Set-Row $row 'Fail' $(if ($media) { 'ไม่มีเสียง' } else { 'อ่านไฟล์ไม่ได้' }) }
+}
+# รับไฟล์ที่อ่านเสร็จแล้ว และบอกว่าเหลืออีกเท่าไหร่
+function Update-Reading {
+    foreach ($read in @(Receive-Reads)) { Complete-Read $read.Row $read.Got }
+    $readTimer.Enabled = $reading.Jobs.Count -gt 0
+    $status.Text = Get-ReadingText
+    # เริ่มก่อนอ่านครบ ไฟล์ที่ยังอ่านไม่เสร็จจะถูกข้าม
+    $startButton.Enabled = -not $readTimer.Enabled
+    # ไฟล์ที่แสดงยังเป็นไฟล์เดิม ไม่เติมช่องเลือกเสียงใหม่ รายการที่กางอยู่จะได้ไม่หุบ
+    if (-not $ui.File -or (Get-ShownRow).Tag -ne $ui.File) { Update-View }
+}
+$readTimer = New-Object Windows.Forms.Timer
+$readTimer.Interval = 60
+$readTimer.Add_Tick({ Update-Reading })
 
 # ---------- ทำงาน ----------
 function Set-Row($row, $state, $text) {
@@ -379,7 +404,7 @@ $form.Add_KeyDown({
     $_.Handled = $true; $_.SuppressKeyPress = $true
     if ($action -eq $list) { [void]$list.Focus(); foreach ($row in $list.Items) { $row.Selected = $true } } else { $action.PerformClick() }
 })
-$form.Add_DragEnter({ if ($startButton.Enabled -and $_.Data.GetDataPresent('FileDrop')) { $_.Effect = 'Copy' } })
+$form.Add_DragEnter({ if ($addButton.Enabled -and $_.Data.GetDataPresent('FileDrop')) { $_.Effect = 'Copy' } })
 $form.Add_DragDrop({ Add-Files $_.Data.GetData('FileDrop') })
 $addButton.Add_Click({
     $d = New-Object Windows.Forms.OpenFileDialog
@@ -388,7 +413,12 @@ $addButton.Add_Click({
     if ($d.ShowDialog($form) -eq 'OK') { Add-Files $d.FileNames }
 })
 $removeButton.Add_Click({ foreach ($row in @($list.SelectedItems)) { $list.Items.Remove($row) }; Update-Numbers; Update-View })
-$list.Add_SelectedIndexChanged({ Update-View })
+# เลือกหลายแถวพร้อมกันเกิดเหตุการณ์ทีละแถว รอให้ครบแล้ววาดครั้งเดียว
+$list.Add_SelectedIndexChanged({
+    if ($ui.Waiting) { return }
+    $ui.Waiting = $true
+    [void]$form.BeginInvoke([Action]{ $ui.Waiting = $false; Update-View })
+})
 $trackBox.Add_SelectedIndexChanged({
     if ($ui.Loading) { return }
     $ui.File.Track = $trackBox.SelectedIndex + 1
